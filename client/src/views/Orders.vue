@@ -27,6 +27,38 @@
         </div>
       </div>
 
+      <div class="card" v-if="submittedOrders.length">
+        <div class="card-header">
+          <h3 class="card-title">{{ t('orders.submittedOrders') }} ({{ submittedOrders.length }})</h3>
+        </div>
+        <div class="table-container">
+          <table>
+            <thead>
+              <tr>
+                <th>{{ t('orders.table.orderNumber') }}</th>
+                <th>{{ t('orders.table.items') }}</th>
+                <th>{{ t('orders.table.totalValue') }}</th>
+                <th>{{ t('orders.table.orderDate') }}</th>
+                <th>{{ t('orders.leadTime') }}</th>
+                <th>{{ t('orders.table.expectedDelivery') }}</th>
+                <th>{{ t('orders.table.status') }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="o in submittedOrders" :key="o.id">
+                <td><strong>{{ o.order_number }}</strong></td>
+                <td>{{ t('orders.itemsCount', { count: o.items.length }) }}</td>
+                <td><strong>{{ currencySymbol }}{{ o.total_value.toLocaleString() }}</strong></td>
+                <td>{{ formatDate(o.order_date) }}</td>
+                <td>{{ t('orders.leadTimeDays', { days: o.lead_time_days }) }}</td>
+                <td>{{ formatDate(o.expected_delivery) }}</td>
+                <td><span class="badge info">{{ o.status }}</span></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
       <div class="card">
         <div class="card-header">
           <h3 class="card-title">{{ t('orders.allOrders') }} ({{ orders.length }})</h3>
@@ -95,6 +127,7 @@ export default {
     const loading = ref(true)
     const error = ref(null)
     const orders = ref([])
+    const submittedOrders = ref([])
 
     // Use shared filters
     const {
@@ -121,6 +154,16 @@ export default {
         error.value = 'Failed to load orders: ' + err.message
       } finally {
         loading.value = false
+      }
+
+      // Load submitted restocking orders separately so a failure doesn't break the main list
+      try {
+        const restocking = await api.getRestockingOrders()
+        submittedOrders.value = restocking.sort((a, b) => {
+          return new Date(b.order_date) - new Date(a.order_date)
+        })
+      } catch (err) {
+        console.error('Failed to load restocking orders:', err)
       }
     }
 
@@ -160,6 +203,7 @@ export default {
       loading,
       error,
       orders,
+      submittedOrders,
       getOrdersByStatus,
       getOrderStatusClass,
       formatDate,

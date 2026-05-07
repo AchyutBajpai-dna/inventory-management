@@ -1,8 +1,9 @@
+from datetime import datetime, timedelta
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from typing import List, Optional
 from pydantic import BaseModel
-from mock_data import inventory_items, orders, demand_forecasts, backlog_items, spending_summary, monthly_spending, category_spending, recent_transactions, purchase_orders
+from mock_data import inventory_items, orders, demand_forecasts, backlog_items, spending_summary, monthly_spending, category_spending, recent_transactions, purchase_orders, restocking_orders
 
 app = FastAPI(title="Factory Inventory Management System")
 
@@ -13,6 +14,19 @@ QUARTER_MAP = {
     'Q3-2025': ['2025-07', '2025-08', '2025-09'],
     'Q4-2025': ['2025-10', '2025-11', '2025-12']
 }
+
+# Per-category lead times for restocking orders (in days)
+LEAD_TIME_BY_CATEGORY = {
+    'Circuit Boards': 21,
+    'Sensors': 14,
+    'Actuators': 18,
+    'Controllers': 14,
+    'Power Supplies': 18,
+    'Components': 10,
+    'Mechanical': 10,
+    'Consumables': 7,
+}
+DEFAULT_LEAD_TIME_DAYS = 14
 
 def filter_by_month(items: list, month: Optional[str]) -> list:
     """Filter items by month/quarter based on order_date field"""
@@ -89,6 +103,8 @@ class DemandForecast(BaseModel):
     forecasted_demand: int
     trend: str
     period: str
+    unit_cost: float
+    category: str
 
 class BacklogItem(BaseModel):
     id: str
@@ -119,6 +135,28 @@ class CreatePurchaseOrderRequest(BaseModel):
     unit_cost: float
     expected_delivery_date: str
     notes: Optional[str] = None
+
+class RestockingOrderItem(BaseModel):
+    sku: str
+    name: str
+    quantity: int
+    unit_cost: float
+    category: str
+
+class RestockingOrder(BaseModel):
+    id: str
+    order_number: str
+    items: List[RestockingOrderItem]
+    total_value: float
+    status: str
+    order_date: str
+    expected_delivery: str
+    lead_time_days: int
+    budget: float
+
+class CreateRestockingOrderRequest(BaseModel):
+    items: List[RestockingOrderItem]
+    budget: float
 
 # API endpoints
 @app.get("/")
@@ -179,6 +217,38 @@ def get_backlog():
         result.append(item_dict)
     return result
 
+@app.get("/api/restocking-orders", response_model=List[RestockingOrder])
+def get_restocking_orders():
+    """Get all submitted restocking orders (in-memory; cleared on server restart)"""
+    return restocking_orders
+
+@app.post("/api/restocking-orders", response_model=RestockingOrder)
+def create_restocking_order(req: CreateRestockingOrderRequest):
+    """Submit a new restocking order. Lead time is the max across line-item categories."""
+    if not req.items:
+        raise HTTPException(status_code=400, detail="No items in restocking order")
+
+    lead_days = max(
+        LEAD_TIME_BY_CATEGORY.get(item.category, DEFAULT_LEAD_TIME_DAYS)
+        for item in req.items
+    )
+    order_date = datetime.utcnow()
+    expected = order_date + timedelta(days=lead_days)
+
+    new_order = {
+        "id": str(len(restocking_orders) + 1),
+        "order_number": f"RST-{order_date.year}-{len(restocking_orders) + 1:04d}",
+        "items": [item.model_dump() for item in req.items],
+        "total_value": round(sum(i.quantity * i.unit_cost for i in req.items), 2),
+        "status": "Submitted",
+        "order_date": order_date.isoformat(timespec='seconds'),
+        "expected_delivery": expected.date().isoformat(),
+        "lead_time_days": lead_days,
+        "budget": req.budget,
+    }
+    restocking_orders.append(new_order)
+    return new_order
+
 @app.get("/api/dashboard/summary")
 def get_dashboard_summary(
     warehouse: Optional[str] = None,
@@ -226,6 +296,72 @@ def get_category_spending():
 def get_recent_transactions():
     """Get recent transactions"""
     return recent_transactions
+
+class TaskItem(BaseModel):
+    id: str
+    text: str
+    status: str
+    created_date: str
+
+class CreateTaskRequest(BaseModel):
+    text: str
+
+# In-memory task store (cleared on server restart)
+_task_store: List[dict] = [
+    {
+        "id": "task-1",
+        "text": "Review Q4 inventory shortages",
+        "status": "pending",
+        "created_date": "2026-05-01T09:00:00",
+    },
+    {
+        "id": "task-2",
+        "text": "Approve restocking PO-2026-0042",
+        "status": "pending",
+        "created_date": "2026-05-03T14:30:00",
+    },
+    {
+        "id": "task-3",
+        "text": "Sync with suppliers on lead time updates",
+        "status": "completed",
+        "created_date": "2026-04-28T11:15:00",
+    },
+]
+
+@app.get("/api/tasks", response_model=List[TaskItem])
+def get_tasks():
+    """Get the user's task list."""
+    return _task_store
+
+@app.post("/api/tasks", response_model=TaskItem)
+def create_task(req: CreateTaskRequest):
+    """Add a new task to the list."""
+    new_task = {
+        "id": f"task-{len(_task_store) + 1}-{int(datetime.utcnow().timestamp())}",
+        "text": req.text,
+        "status": "pending",
+        "created_date": datetime.utcnow().isoformat(timespec='seconds'),
+    }
+    _task_store.insert(0, new_task)
+    return new_task
+
+@app.delete("/api/tasks/{task_id}")
+def delete_task(task_id: str):
+    """Delete a task by id."""
+    for i, task in enumerate(_task_store):
+        if task["id"] == task_id:
+            _task_store.pop(i)
+            return {"deleted": task_id}
+    raise HTTPException(status_code=404, detail="Task not found")
+
+@app.patch("/api/tasks/{task_id}", response_model=TaskItem)
+def toggle_task(task_id: str):
+    """Toggle a task between pending and completed."""
+    for task in _task_store:
+        if task["id"] == task_id:
+            task["status"] = "completed" if task["status"] == "pending" else "pending"
+            return task
+    raise HTTPException(status_code=404, detail="Task not found")
 
 @app.get("/api/reports/quarterly")
 def get_quarterly_reports():
